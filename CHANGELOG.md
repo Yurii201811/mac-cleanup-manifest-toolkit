@@ -4,6 +4,8 @@ All notable changes to this project are documented here.
 
 ## Unreleased
 
+- Include the fictional review and its three sample files in the source archive.
+  CI runs the bundled tests after extraction, including the README preview.
 - Open recovery and log outputs before moving files. On ordinary apply errors,
   report the completed count and write their undo rows in reverse order.
 - Restore filenames with leading or trailing spaces exactly as recorded.

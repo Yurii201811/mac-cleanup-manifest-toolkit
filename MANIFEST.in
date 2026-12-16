@@ -1,0 +1,4 @@
+include sample_data/reviewed.tsv
+include sample_data/inbox/IMG_0001.txt
+include sample_data/inbox/finance/export.csv
+include sample_data/inbox/manual_review/session-token.txt
