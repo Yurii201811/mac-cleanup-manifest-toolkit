@@ -99,6 +99,8 @@ def main(argv: list[str] | None = None) -> int:
             )
         except (OSError, ValueError) as exc:
             print(str(exc), file=sys.stderr)
+            for note in getattr(exc, "__notes__", ()):
+                print(note, file=sys.stderr)
             return 1
         print(json.dumps([asdict(record) for record in records], indent=2, sort_keys=True))
         return 0

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import csv
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
@@ -8,6 +10,10 @@ from pathlib import Path
 from .manifest import PlannedMove, check_move_paths, path_identity, plan_apply, read_tsv
 from .models import ApplyRecord
 from .paths import resolve_input_path, safe_rel
+
+
+UNDO_FIELDS = ["current_path", "original_path", "action", "timestamp"]
+RECORD_FIELDS = list(ApplyRecord.__dataclass_fields__)
 
 
 def check_outputs(
@@ -63,35 +69,61 @@ def apply_manifest(
     undo_path, log_out = check_outputs(moves, undo_path, log_out)
     records: list[ApplyRecord] = []
     undo_rows: list[dict[str, str]] = []
-    for move in moves:
-        source, target = move.source, move.target
-        if source.parent == target.parent:
-            action = "rename"
-        else:
-            action = "move" if source.name == target.name else "move_rename"
-        if execute:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            source.rename(target)
-            status = "applied"
-            undo_rows.append(
-                {
-                    "current_path": safe_rel(target, root),
-                    "original_path": safe_rel(source, root),
-                    "action": action,
-                    "timestamp": datetime.now().isoformat(timespec="seconds"),
-                }
-            )
-        else:
-            status = "would_apply"
-        records.append(
-            ApplyRecord(safe_rel(source, root), safe_rel(target, root), action, status, move.reason)
-        )
+    try:
+        with ExitStack() as outputs:
+            undo = log = None
+            if execute and moves:
+                undo = outputs.enter_context(_new_tsv(undo_path, UNDO_FIELDS))
+            if log_out is not None:
+                log = outputs.enter_context(_new_tsv(log_out, RECORD_FIELDS))
 
-    if execute and undo_rows:
-        write_undo_manifest(undo_path, undo_rows)
-    if log_out is not None:
-        write_records(log_out, records)
+            try:
+                for move in moves:
+                    record = _apply_move(move, root, execute, undo_rows)
+                    records.append(record)
+                    if log is not None:
+                        log.writerow(asdict(record))
+            finally:
+                # Preserve rollback order even if a later mkdir, rename or log write failed.
+                if undo is not None:
+                    undo.writerows(reversed(undo_rows))
+    except OSError as exc:
+        if undo_rows:
+            exc.add_note(
+                f"Completed moves: {len(undo_rows)}. Check {undo_path.name} for exactly "
+                f"{len(undo_rows)} data rows before previewing undo. If it is incomplete, "
+                "compare the reviewed manifest with the files on disk."
+            )
+        elif execute and moves:
+            exc.add_note("Completed moves: 0. Choose fresh names for any outputs already created.")
+        raise
     return records
+
+
+def _apply_move(
+    move: PlannedMove, root: Path, execute: bool, undo_rows: list[dict[str, str]]
+) -> ApplyRecord:
+    source, target = move.source, move.target
+    if source.parent == target.parent:
+        action = "rename"
+    else:
+        action = "move" if source.name == target.name else "move_rename"
+    # Resolve the paths before renaming so a later filesystem error cannot
+    # prevent a successful rename from being added to the rollback list.
+    original_path = safe_rel(source, root)
+    current_path = safe_rel(target, root)
+    if execute:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        undo_row = {
+            "current_path": current_path,
+            "original_path": original_path,
+            "action": action,
+            "timestamp": datetime.now().isoformat(timespec="seconds"),
+        }
+        source.rename(target)
+        undo_rows.append(undo_row)
+    status = "applied" if execute else "would_apply"
+    return ApplyRecord(original_path, current_path, action, status, move.reason)
 
 
 def undo_manifest(
@@ -127,13 +159,15 @@ def plan_undo(
     errors: list[str] = []
     moves: list[PlannedMove] = []
     for index, row in enumerate(rows, start=2):
-        current_value = (row.get("current_path") or "").strip()
-        original_value = (row.get("original_path") or "").strip()
-        if not current_value:
+        # Whitespace can be part of a real filename. Test for blank cells
+        # without changing the path that was recorded by apply.
+        current_value = row.get("current_path") or ""
+        original_value = row.get("original_path") or ""
+        if not current_value.strip():
             errors.append(f"row {index}: missing undo column: current_path")
-        if not original_value:
+        if not original_value.strip():
             errors.append(f"row {index}: missing undo column: original_path")
-        if not current_value or not original_value:
+        if not current_value.strip() or not original_value.strip():
             continue
         try:
             current = resolve_input_path(root, current_value, allow_absolute=allow_absolute)
@@ -154,17 +188,21 @@ def plan_undo(
     return [(move.source, move.target) for move in moves]
 
 
-def write_undo_manifest(path: Path, rows: list[dict[str, str]]) -> None:
+@contextmanager
+def _new_tsv(path: Path, fields: list[str]) -> Iterator[csv.DictWriter]:
+    """Exclusively reserve the output and check its first write before moving files."""
     with path.open("x", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=["current_path", "original_path", "action", "timestamp"], delimiter="\t")
+        writer = csv.DictWriter(handle, fieldnames=fields, delimiter="\t")
         writer.writeheader()
-        for row in reversed(rows):
-            writer.writerow(row)
+        handle.flush()
+        yield writer
+
+
+def write_undo_manifest(path: Path, rows: list[dict[str, str]]) -> None:
+    with _new_tsv(path, UNDO_FIELDS) as writer:
+        writer.writerows(reversed(rows))
 
 
 def write_records(path: Path, records: list[ApplyRecord]) -> None:
-    with path.open("x", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(ApplyRecord.__dataclass_fields__), delimiter="\t")
-        writer.writeheader()
-        for record in records:
-            writer.writerow(asdict(record))
+    with _new_tsv(path, RECORD_FIELDS) as writer:
+        writer.writerows(asdict(record) for record in records)

@@ -4,6 +4,9 @@ All notable changes to this project are documented here.
 
 ## Unreleased
 
+- Open recovery and log outputs before moving files. On ordinary apply errors,
+  report the completed count and write their undo rows in reverse order.
+- Restore filenames with leading or trailing spaces exactly as recorded.
 - Check all planned moves before apply. Reject duplicate and overlapping paths,
   Mac case and Unicode aliases, blocked destination directories and folder moves
   that include an unapproved manifest row.

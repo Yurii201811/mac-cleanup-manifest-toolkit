@@ -64,6 +64,11 @@ Each command prints a `run_dir`. Open `manifest.tsv` for inspection results or
 `rename_manifest.tsv` for rename suggestions inside the corresponding directory.
 Read the [workflow](docs/workflow.md) before using `--execute` or undoing a batch.
 
+If an apply stops midway, [check the completed moves](docs/workflow.md#if-apply-stops-partway-through)
+before retrying. On `main`, an ordinary move error leaves an undo TSV for the
+completed moves when the output is writable. Keep a backup in case the process
+or disk fails.
+
 ### Resolving a conflict
 
 If two moves would create `Report.txt` and `report.txt` in the same folder,

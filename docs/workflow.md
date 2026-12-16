@@ -48,9 +48,32 @@ as `--undo-out runs/second-batch.tsv`. Include the same option in the preview.
 
 The optional `--log-out` writes a record even during a dry run. Choose a
 different file for each invocation. Both output files need existing parent
-directories and must stay separate from the files being moved. Filesystem
-changes and permission failures can still interrupt a batch after validation.
-Keep a backup of important files.
+directories and must stay separate from the files being moved.
+
+### If apply stops partway through
+
+On `main`, apply opens the requested outputs exclusively and flushes their
+headers before creating destination directories or moving files. If opening a
+file or writing a header fails, no files move. A header-only file may remain.
+Use new output names for the next attempt.
+
+When a later directory creation, rename or log write fails, apply stops. It
+writes the completed moves to the undo TSV in reverse order, then reports
+the error and the number of completed moves. It leaves the files where they
+are so you can review the result.
+
+1. Compare the undo rows with that count and the actual paths on disk. For
+   example, if move three failed, expect two data rows for moves two and one.
+2. Preview `mac-cleanup undo UNDO_TSV --root ROOT` using the same root. Check
+   the original filenames, including any leading or trailing spaces.
+3. If the preview matches, add `--execute` to restore those items. Empty
+   destination directories may remain.
+
+Keep a backup. The executor holds rollback rows in memory until the batch ends
+or a handled error interrupts it. A crash, forced exit, full disk or failure
+while writing the undo TSV can leave it incomplete. In that case, stop and
+reconcile the original manifest, any available log and the actual files
+before trying another operation.
 
 ## 5. Undo
 
