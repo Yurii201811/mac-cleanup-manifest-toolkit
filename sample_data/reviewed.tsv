@@ -1,0 +1,4 @@
+source_path	action	destination	proposed_name	gate	confidence	reason
+IMG_0001.txt	move_rename	Filed	Workshop notes.txt	approved	high	Workshop notes identified by the reviewer.
+finance/export.csv	move	Filed	export.csv	review	low	Confirm which report this is.
+manual_review/session-token.txt	hold	.	session-token.txt	hold	low	Leave in place for manual review.

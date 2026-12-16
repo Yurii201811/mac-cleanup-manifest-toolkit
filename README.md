@@ -27,7 +27,7 @@ batch should be auditable before anything moves.
 - Public-safe sample inbox with fake files and sensitive-filename examples.
 - Dry-run-first CLI with explicit approval gates before moving files.
 - Tests cover scanning, rename suggestions, manifest execution, and secret scans.
-- CI checks Python 3.11 and 3.12.
+- CI checks Python 3.11 through 3.14.
 - MIT licensed with privacy, architecture, workflow, and manifest-format docs.
 
 ## Install
@@ -40,41 +40,38 @@ python -m pip install -e '.[test]'
 
 ## Quick Start
 
-Create a proposal run:
+Try the [reviewed sample](sample_data/reviewed.tsv) against the fictional
+inbox. These commands leave the inbox unchanged.
 
 ```bash
-mac-cleanup inspect sample_data/inbox --out runs
+mac-cleanup validate sample_data/reviewed.tsv --root sample_data/inbox
+mac-cleanup apply sample_data/reviewed.tsv --root sample_data/inbox
 ```
 
-Suggest clearer names for documents:
+Expect `"ok": true` and **one** `would_apply` record for
+`IMG_0001.txt` → `Filed/Workshop notes.txt`. The CSV stays under review and
+the held item stays in place. Try changing the destination or approval in a
+copy of the TSV to see how the preview changes.
+
+Generate your own proposals from the same sample with these commands.
 
 ```bash
+mac-cleanup inspect sample_data/inbox --out runs --max-depth 2
 mac-cleanup suggest-renames sample_data/inbox --out runs
 ```
 
-Validate a reviewed manifest:
+Each command prints a `run_dir`. Open `manifest.tsv` for inspection results or
+`rename_manifest.tsv` for rename suggestions inside the corresponding directory.
+Read the [workflow](docs/workflow.md) before using `--execute` or undoing a batch.
 
-```bash
-mac-cleanup validate runs/example_manifest.tsv --root sample_data/inbox
-```
+### Resolving a conflict
 
-Dry-run approved rows:
-
-```bash
-mac-cleanup apply runs/example_manifest.tsv --root sample_data/inbox
-```
-
-Actually apply approved rows:
-
-```bash
-mac-cleanup apply runs/example_manifest.tsv --root sample_data/inbox --execute
-```
-
-Undo a prior apply:
-
-```bash
-mac-cleanup undo runs/undo.tsv --root sample_data/inbox --execute
-```
+If two moves would create `Report.txt` and `report.txt` in the same folder,
+validation names both rows. Choose distinct filenames or leave one move under
+review. For a folder and a file inside it, review the **entire** folder first.
+Move the whole folder as a single row or move individual files in a separate
+batch. The toolkit rejects a folder move that would carry a listed, unapproved
+child. It cannot infer the intended status of files omitted from the manifest.
 
 ## Manifest Contract
 

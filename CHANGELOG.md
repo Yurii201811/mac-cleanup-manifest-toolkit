@@ -2,6 +2,19 @@
 
 All notable changes to this project are documented here.
 
+## Unreleased
+
+- Check all planned moves before apply. Reject duplicate and overlapping paths,
+  Mac case and Unicode aliases, blocked destination directories and folder moves
+  that include an unapproved manifest row.
+- Share path checks between apply and undo. Use one reviewed TSV snapshot per
+  invocation and report combined move and rename operations as `move_rename`.
+- Accept UTF-8 spreadsheet exports with a byte order mark. Report ambiguous
+  columns, shifted cells and invalid approval values before preview.
+- Preserve existing undo and log files. Refuse output paths that conflict with
+  planned moves or each other.
+- Add a runnable, dry-run-only example using the fictional inbox.
+
 ## 0.2.0 - 2026-11-21
 
 - Preflighted complete undo manifests before mutation, including APFS-equivalent

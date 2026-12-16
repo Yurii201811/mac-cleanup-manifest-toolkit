@@ -6,7 +6,7 @@ import sys
 from dataclasses import asdict
 from pathlib import Path
 
-from .executor import apply_manifest, undo_manifest, write_records
+from .executor import apply_manifest, undo_manifest
 from .manifest import validate_manifest
 from .renamer import SUPPORTED_RENAME_EXTENSIONS, suggest_renames
 from .scanner import deterministic_proposal, inspect_item, scan_root, write_run
@@ -43,8 +43,8 @@ def main(argv: list[str] | None = None) -> int:
     apply_parser.add_argument("manifest", type=Path)
     apply_parser.add_argument("--root", type=Path, required=True)
     apply_parser.add_argument("--execute", action="store_true")
-    apply_parser.add_argument("--undo-out", type=Path)
-    apply_parser.add_argument("--log-out", type=Path)
+    apply_parser.add_argument("--undo-out", type=Path, help="New rollback file for --execute.")
+    apply_parser.add_argument("--log-out", type=Path, help="New output file, including for a preview.")
     apply_parser.add_argument("--allow-ready-to-apply", action="store_true")
     apply_parser.add_argument("--allow-absolute-paths", action="store_true")
 
@@ -93,14 +93,13 @@ def main(argv: list[str] | None = None) -> int:
                 args.root.expanduser().resolve(),
                 execute=args.execute,
                 undo_out=args.undo_out,
+                log_out=args.log_out,
                 allow_ready_to_apply=args.allow_ready_to_apply,
                 allow_absolute=args.allow_absolute_paths,
             )
-        except ValueError as exc:
+        except (OSError, ValueError) as exc:
             print(str(exc), file=sys.stderr)
             return 1
-        if args.log_out:
-            write_records(args.log_out, records)
         print(json.dumps([asdict(record) for record in records], indent=2, sort_keys=True))
         return 0
 

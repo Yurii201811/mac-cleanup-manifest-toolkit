@@ -1,43 +1,43 @@
 from __future__ import annotations
 
 import csv
-import unicodedata
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
-from .manifest import APPLY_ACTIONS, read_manifest, target_for_row, validate_manifest
+from .manifest import PlannedMove, check_move_paths, path_identity, plan_apply, read_tsv
 from .models import ApplyRecord
 from .paths import resolve_input_path, safe_rel
 
 
-def top_level_rows(rows: list[dict[str, str]], root: Path, *, allow_absolute: bool = False) -> list[dict[str, str]]:
-    selected: list[tuple[Path, dict[str, str]]] = []
-    for row in sorted(rows, key=lambda item: len(Path(item.get("source_path", "")).parts)):
-        source = resolve_input_path(root, row.get("source_path", ""), allow_absolute=allow_absolute)
-        if any(is_child_of(source, existing_source) for existing_source, _ in selected):
-            continue
-        selected.append((source, row))
-    return [row for _, row in selected]
+def check_outputs(
+    moves: list[PlannedMove], undo: Path, log: Path | None
+) -> tuple[Path, Path | None]:
+    """Prevent the run's records from replacing a prior batch or a moved file."""
 
+    def checked_path(option: str, path: Path) -> Path:
+        if path.exists() or path.is_symlink():
+            raise ValueError(f"{path.name} already exists. Choose a new file with {option}.")
+        if not path.parent.is_dir():
+            raise ValueError(f"{option} requires an existing output directory.")
+        # An alias or '..' in the input path may stop resolving once a folder moves.
+        resolved = path.resolve()
+        key = path_identity(resolved)
+        for move in moves:
+            for endpoint in (move.source, move.target):
+                other = path_identity(endpoint)
+                shared = min(len(key), len(other))
+                if key[:shared] == other[:shared]:
+                    raise ValueError(f"{option} overlaps row {move.row}. Choose a separate file.")
+        return resolved
 
-def is_child_of(path: Path, parent: Path) -> bool:
-    try:
-        path.resolve().relative_to(parent.resolve())
-    except ValueError:
-        return False
-    return path.resolve() != parent.resolve()
-
-
-def path_identity(path: Path) -> tuple[str, ...]:
-    return tuple(unicodedata.normalize("NFC", part).casefold() for part in path.resolve().parts)
-
-
-def paths_overlap(first: Path, second: Path) -> bool:
-    first_parts = path_identity(first)
-    second_parts = path_identity(second)
-    shared_length = min(len(first_parts), len(second_parts))
-    return first_parts[:shared_length] == second_parts[:shared_length]
+    if moves:
+        undo = checked_path("--undo-out", undo)
+    if log is not None:
+        log = checked_path("--log-out", log)
+        if moves and path_identity(undo) == path_identity(log):
+            raise ValueError("--undo-out and --log-out must name different files.")
+    return undo, log
 
 
 def apply_manifest(
@@ -46,10 +46,11 @@ def apply_manifest(
     *,
     execute: bool = False,
     undo_out: Path | None = None,
+    log_out: Path | None = None,
     allow_ready_to_apply: bool = False,
     allow_absolute: bool = False,
 ) -> list[ApplyRecord]:
-    errors, _warnings = validate_manifest(
+    moves, errors, _warnings = plan_apply(
         manifest_path,
         root,
         require_existing=True,
@@ -58,19 +59,16 @@ def apply_manifest(
     )
     if errors:
         raise ValueError("\n".join(errors))
-    rows = [
-        row
-        for row in read_manifest(manifest_path)
-        if row.get("action") in APPLY_ACTIONS
-        and (row.get("gate") == "approved" or (allow_ready_to_apply and row.get("gate") == "ready_to_apply"))
-    ]
-    rows = top_level_rows(rows, root, allow_absolute=allow_absolute)
+    undo_path = undo_out or (manifest_path.parent / "undo.tsv")
+    undo_path, log_out = check_outputs(moves, undo_path, log_out)
     records: list[ApplyRecord] = []
     undo_rows: list[dict[str, str]] = []
-    for row in rows:
-        source = resolve_input_path(root, row["source_path"], allow_absolute=allow_absolute)
-        target = target_for_row(root, row, source, allow_absolute=allow_absolute)
-        action = "rename" if source.parent == target.parent else "move"
+    for move in moves:
+        source, target = move.source, move.target
+        if source.parent == target.parent:
+            action = "rename"
+        else:
+            action = "move" if source.name == target.name else "move_rename"
         if execute:
             target.parent.mkdir(parents=True, exist_ok=True)
             source.rename(target)
@@ -85,11 +83,14 @@ def apply_manifest(
             )
         else:
             status = "would_apply"
-        records.append(ApplyRecord(safe_rel(source, root), safe_rel(target, root), action, status, row.get("reason", "")))
+        records.append(
+            ApplyRecord(safe_rel(source, root), safe_rel(target, root), action, status, move.reason)
+        )
 
     if execute and undo_rows:
-        undo_path = undo_out or (manifest_path.parent / "undo.tsv")
         write_undo_manifest(undo_path, undo_rows)
+    if log_out is not None:
+        write_records(log_out, records)
     return records
 
 
@@ -124,9 +125,7 @@ def plan_undo(
         raise ValueError("undo manifest has no data rows")
 
     errors: list[str] = []
-    plan: list[tuple[Path, Path]] = []
-    current_rows: dict[tuple[str, ...], tuple[Path, int]] = {}
-    original_rows: dict[tuple[str, ...], tuple[Path, int]] = {}
+    moves: list[PlannedMove] = []
     for index, row in enumerate(rows, start=2):
         current_value = (row.get("current_path") or "").strip()
         original_value = (row.get("original_path") or "").strip()
@@ -147,58 +146,16 @@ def plan_undo(
             errors.append(f"row {index}: current path does not exist: {current_value}")
         if original.exists():
             errors.append(f"row {index}: original path already exists: {original_value}")
-        current_key = path_identity(current)
-        original_key = path_identity(original)
-        if current_key in current_rows:
-            errors.append(
-                f"row {index}: duplicate current path also used by row {current_rows[current_key][1]}"
-            )
-        if original_key in original_rows:
-            errors.append(
-                f"row {index}: duplicate original path also used by row {original_rows[original_key][1]}"
-            )
-        for previous_current, previous_index in current_rows.values():
-            if current_key != path_identity(previous_current) and paths_overlap(
-                current, previous_current
-            ):
-                errors.append(
-                    f"row {index}: current path overlaps row {previous_index}: {current_value}"
-                )
-                break
-        for previous_original, previous_index in original_rows.values():
-            if original_key != path_identity(previous_original) and paths_overlap(
-                original, previous_original
-            ):
-                errors.append(
-                    f"row {index}: original path overlaps row {previous_index}: {original_value}"
-                )
-                break
-        for previous_current, previous_index in current_rows.values():
-            if paths_overlap(original, previous_current):
-                errors.append(
-                    f"row {index}: original path overlaps current path from row {previous_index}"
-                )
-                break
-        for previous_original, previous_index in original_rows.values():
-            if paths_overlap(current, previous_original):
-                errors.append(
-                    f"row {index}: current path overlaps original path from row {previous_index}"
-                )
-                break
-        if paths_overlap(current, original):
-            errors.append(f"row {index}: current and original paths overlap")
+        moves.append(PlannedMove(index, current, original))
 
-        current_rows[current_key] = (current, index)
-        original_rows[original_key] = (original, index)
-        plan.append((current, original))
-
+    errors.extend(check_move_paths(moves, undo=True))
     if errors:
         raise ValueError("\n".join(errors))
-    return plan
+    return [(move.source, move.target) for move in moves]
 
 
 def write_undo_manifest(path: Path, rows: list[dict[str, str]]) -> None:
-    with path.open("w", encoding="utf-8", newline="") as handle:
+    with path.open("x", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=["current_path", "original_path", "action", "timestamp"], delimiter="\t")
         writer.writeheader()
         for row in reversed(rows):
@@ -206,13 +163,8 @@ def write_undo_manifest(path: Path, rows: list[dict[str, str]]) -> None:
 
 
 def write_records(path: Path, records: list[ApplyRecord]) -> None:
-    with path.open("w", encoding="utf-8", newline="") as handle:
+    with path.open("x", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=list(ApplyRecord.__dataclass_fields__), delimiter="\t")
         writer.writeheader()
         for record in records:
             writer.writerow(asdict(record))
-
-
-def read_tsv(path: Path) -> list[dict[str, str]]:
-    with path.open("r", encoding="utf-8", newline="") as handle:
-        return list(csv.DictReader(handle, delimiter="\t"))
